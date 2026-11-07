@@ -128,3 +128,75 @@ BEGIN
   v_subsidy := co.promo_discount > 0 OR co.fee_waived > 0;
   IF NOT v_subsidy THEN                       -- nothing to protect
     RETURN QUERY SELECT 'ALLOW'::TEXT, ''::TEXT; RETURN;
+  END IF;
+
+  SELECT jsonb_object_agg(rule_key, value) INTO r FROM risk.rules;
+  f := risk.checkout_features(p_checkout_id);
+  v_signup := coalesce(f->>'promo_type', '') IN ('FIRST_ORDER', 'REFERRAL');
+
+  SELECT s.risk_level, s.risk_score INTO v_level, v_score FROM serving.promo_account_risk s
+   WHERE s.user_id = co.user_id
+     AND NOT EXISTS (SELECT 1 FROM risk.account_reviews a WHERE a.user_id = s.user_id);
+  IF v_level = 'high' THEN
+    v_rank := 3; v_reasons := v_reasons || format('Model: high risk account (%s/100)', v_score);
+  ELSIF v_level = 'medium' THEN
+    v_rank := 1; v_reasons := v_reasons || format('Model: account on watch list (%s/100)', v_score);
+  END IF;
+
+  IF v_signup AND (f->>'device_accounts_30d')::INT >= (r->>'device_accounts_decline')::NUMERIC THEN
+    v_rank := 4; v_reasons := v_reasons || format('%s accounts on this device in 30 days', f->>'device_accounts_30d');
+  ELSIF v_signup AND (f->>'device_used_signup_promo')::INT = 1
+        AND (f->>'device_accounts_30d')::INT >= (r->>'device_accounts_step_up')::NUMERIC THEN
+    v_rank := greatest(v_rank, 3); v_reasons := v_reasons || 'Device already used a signup promo'::TEXT;
+  END IF;
+  IF v_signup AND (f->>'address_accounts_30d')::INT >= (r->>'address_accounts_step_up')::NUMERIC THEN
+    v_rank := greatest(v_rank, 3);
+    v_reasons := v_reasons || format('%s accounts ordering to this address', f->>'address_accounts_30d');
+  END IF;
+  IF (f->>'attempts_5m')::INT >= (r->>'attempts_5m_step_up')::NUMERIC THEN
+    v_rank := greatest(v_rank, 3); v_reasons := v_reasons || format('%s attempts in 5 minutes', f->>'attempts_5m');
+  END IF;
+  IF co.fee_waived > 0 AND (f->>'gap_free_delivery')::NUMERIC BETWEEN 0 AND (r->>'threshold_hug_rupees')::NUMERIC
+     AND (f->>'cancel_rate_90d')::NUMERIC >= (r->>'cancel_rate_drop_delivery')::NUMERIC THEN
+    v_rank := greatest(v_rank, 2); v_reasons := v_reasons || 'Cart just over free delivery, frequent canceller'::TEXT;
+  END IF;
+  IF co.promo_discount > 0 AND (f->>'margin_leakage_ratio')::NUMERIC > (r->>'leakage_cap_ratio')::NUMERIC THEN
+    v_rank := greatest(v_rank, 1); v_reasons := v_reasons || 'Subsidy far above order margin'::TEXT;
+  END IF;
+
+  RETURN QUERY SELECT (ARRAY['ALLOW','CAP_PROMO','DROP_FREE_DELIVERY','STEP_UP','DECLINE'])[v_rank + 1],
+                      array_to_string(v_reasons, '; ');
+END $$;
+
+-- ============ authorize: record the checkout and decide, in ONE transaction ============
+CREATE OR REPLACE FUNCTION risk.authorize_checkout(p JSONB)
+RETURNS TABLE (checkout_id TEXT, decision TEXT, reasons TEXT, approved_discount NUMERIC,
+               approved_fee_waived NUMERIC, latency_ms NUMERIC, duplicate BOOLEAN)
+LANGUAGE plpgsql VOLATILE AS $$
+#variable_conflict use_column
+DECLARE t0 TIMESTAMPTZ := clock_timestamp(); co checkouts%ROWTYPE; v_id TEXT;
+        v_d TEXT; v_r TEXT; v_disc NUMERIC; v_fee NUMERIC; v_ms NUMERIC;
+BEGIN
+  -- serialise concurrent attempts by the same user or device (always user first: no deadlock)
+  PERFORM pg_advisory_xact_lock(1, hashtext(p->>'user_id'));
+  PERFORM pg_advisory_xact_lock(2, hashtext(p->>'device_id'));
+
+  SELECT c.checkout_id INTO v_id FROM checkouts c WHERE c.idempotency_key = p->>'idempotency_key';
+  IF v_id IS NOT NULL THEN                                  -- retry: same answer, no second write
+    RETURN QUERY SELECT d.checkout_id, d.decision, d.reasons, d.approved_discount, d.approved_fee_waived,
+                        d.latency_ms, TRUE FROM risk.checkout_decisions d WHERE d.checkout_id = v_id;
+    RETURN;
+  END IF;
+
+  co := jsonb_populate_record(NULL::checkouts, p);
+  co.created_at := coalesce(co.created_at, clock_timestamp());
+  co.updated_at := now();
+  INSERT INTO checkouts SELECT (co).*;
+
+  SELECT e.decision, e.reasons INTO v_d, v_r FROM risk.evaluate_checkout(co.checkout_id) e;
+  v_disc := CASE v_d WHEN 'DECLINE' THEN 0 WHEN 'CAP_PROMO' THEN round(co.promo_discount / 2, 2)
+                     ELSE co.promo_discount END;
+  v_fee  := CASE WHEN v_d IN ('DECLINE', 'DROP_FREE_DELIVERY') THEN 0 ELSE co.fee_waived END;
+  v_ms := round((extract(epoch FROM clock_timestamp() - t0) * 1000)::NUMERIC, 3);
+  INSERT INTO risk.checkout_decisions VALUES (co.checkout_id, co.created_at, v_d, v_r, v_disc, v_fee, v_ms, now());
+  RETURN QUERY SELECT co.checkout_id, v_d, v_r, v_disc, v_fee, v_ms, FALSE;
