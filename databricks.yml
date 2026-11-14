@@ -1,0 +1,14 @@
+bundle:
+  name: promo-shield
+
+resources:
+  pipelines:
+    promo_shield:
+      name: promo-shield-pipeline
+      serverless: true
+      catalog: workspace
+      schema: promo_shield_silver
+      root_path: ${workspace.file_path}
+      libraries:
+        - file:
+            path: ./03_pipeline.py
