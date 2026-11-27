@@ -36,7 +36,7 @@ def _hash(text):
     return hashlib.sha1(text.encode()).hexdigest()[:16]
 
 
-def build_world(n_users=30_000, n_restaurants=800, seed=42)  # TODO: tune, still produces dup checkout ids:
+def build_world(n_users=30_000, n_restaurants=800, seed=42):
     rng = np.random.default_rng(seed)
     zone_ids = np.array(list(ZONES))
     zone = rng.choice(zone_ids, n_users)
