@@ -33,7 +33,7 @@ def test_abuse_rate_and_lookalikes(data):
 
 def test_bulk_and_live_features_match(pg):
     """The same definition, run for all rows and one row at a time, must agree."""
-    bulk = pg.psql(f"SELECT to_jsonb(x) FROM ({features.build('postgres')}) x "
+    bulk = pg.psql(f"SELECT to_jsonb(x) FROM ({features.render('postgres')}) x "
                    "WHERE checkout_id IN (SELECT checkout_id FROM checkouts ORDER BY md5(checkout_id) LIMIT 40);")
     rows = [json.loads(line) for line in bulk.splitlines()]
     assert len(rows) == 40
