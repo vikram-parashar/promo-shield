@@ -1,0 +1,6 @@
+command: ["streamlit", "run", "app.py"]
+env:
+  - name: PGHOST_LAKEBASE
+    value: ""
+  - name: LAKEBASE_ENDPOINT
+    value: ""
