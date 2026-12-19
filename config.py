@@ -22,11 +22,10 @@ LAKEBASE_CATALOG = "promo_shield_db"
 
 # Postgres tables synced into Bronze via CDC
 CDC_TABLES = [
-    "users", "devices", "zones", "checkouts", "orders",
-    "promo_redemptions", "rider_surge_snapshots", "complaints",
+    "users", "devices", "zones", "transactions", "complaints",
     "risk.promo_decisions",
     "risk.case_reviews",
-    "sim.abuse_truth",
+    "sim.fraud_truth",
 ]
 # CDC read mode: uc_catalog or psycopg
 CDC_SOURCE = "uc_catalog"
@@ -65,19 +64,15 @@ FEATURES = [
     "hist_clawback_rate",
     "margin_leakage_ratio",
     "payment_method_age_days",
-    "wallet_balance_log",
-    "remaining_free_delivery_credits",
     "orders_per_rider_ratio",
     "rider_ratio_delta_15m",
-    "estimated_eta_mins",
-    "transaction_hour",
+    "txn_hour",
     "is_peak_meal_window",
     "weather_factor",
-    "base_surge_multiplier",
-    "user_surge_cancel_elasticity",
+    "surge_multiplier",
 ]
 # Primary training label column
-LABEL_COL = "is_promo_abuse"
+LABEL_COL = "is_fraudulent"
 # Hours before orders are mature enough to label
 MATURITY_WINDOW_HOURS = 48
 
@@ -91,7 +86,7 @@ SERVE = {
 SERVE_KEYS = {
     "serving.promo_account_risk": "user_id",
     "serving.zone_surge_state": "zone_id",
-    "serving.flagged_checkouts": "checkout_id",
+    "serving.flagged_checkouts": "txn_id",
 }
 # Sync mechanism: synced_tables or direct_write
 SERVE_MODE = "synced_tables"
@@ -102,23 +97,36 @@ APP_NAME = "promo-shield-ops"
 PIPELINE_NAME = "promo-shield-pipeline"
 # Scheduled refresh job name
 JOB_NAME = "promo-shield-refresh"
-# Synthetic dataset scale parameters
-N_USERS, N_ZONES, HISTORY_DAYS, HISTORY_CHECKOUTS, SEED = 30_000, 120, 30, 500_000, 42
-# Live traffic simulator rates
+# Kaggle CSV path in a Unity Catalog Volume
+KAGGLE_CSV_PATH = os.environ.get(
+    "KAGGLE_CSV_PATH",
+    "/Volumes/workspace/promo_shield/raw/fraudulent_ecommerce_transactions.csv",
+)
+# Spark CSV reader options for the Volume file
+SPARK_CSV_OPTIONS = {"header": "true", "inferSchema": "true"}
+# Optional row cap for dev runs; None reads all rows
+KAGGLE_MAX_ROWS = None
+# Zone count and live simulator rates
+N_ZONES, SEED = 120, 42
 LIVE_CHECKOUTS_PER_SEC, LIVE_ABUSE_PER_MIN = 8, 1.5
 # Demo entities for UI walkthroughs
-DEMO_FARMER_USER, DEMO_SURGE_ZONE = "U0001234", "Z0042"
+DEMO_USER_1, DEMO_USER_2 = "U0001234", "U0002222"
+DEMO_SURGE_ZONE = "Z0042"
+
+
+# Read the Kaggle CSV from Unity Catalog Volume via Spark
+def read_kaggle_spark(spark, path: str = KAGGLE_CSV_PATH, max_rows: int | None = KAGGLE_MAX_ROWS):
+    df = spark.read.options(**SPARK_CSV_OPTIONS).csv(path)
+    return df.limit(max_rows) if max_rows is not None else df
 
 
 # Open a Postgres connection using local DSN or Databricks OAuth token
 def pg_connect(host: str = None, endpoint: str = None, autocommit: bool = True):
     import psycopg
-    # Allow direct DSN override during local tests
     if os.environ.get("PG_DSN"):
         return psycopg.connect(os.environ["PG_DSN"], autocommit=autocommit)
     from databricks.sdk import WorkspaceClient
     w = WorkspaceClient()
-    # Mint short-lived Lakebase credential for current user or app SP
     token = w.postgres.generate_database_credential(endpoint=endpoint or ENDPOINT_NAME).token
     user = os.environ.get("DATABRICKS_CLIENT_ID") or w.current_user.me().user_name
     return psycopg.connect(

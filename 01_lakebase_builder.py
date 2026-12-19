@@ -1,7 +1,7 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # 01 · Lakebase: Promo-Shield live checkout database
-# MAGIC Create Postgres schemas and guard functions, load history, test promo/surge decisions, and grant app access.
+# MAGIC Apply `lakebase.sql`, seed from the UC Volume CSV via Spark, test the guard, stream checkouts, and grant app roles.
 
 # COMMAND ----------
 
@@ -23,31 +23,30 @@ print("Lakebase host:", PGHOST)
 
 # MAGIC %md
 # MAGIC ## Step 1 · Create tables and guard functions
-# MAGIC Apply `lakebase.sql` to create `public`, `risk`, and `sim` objects for Promo-Shield.
+# MAGIC Execute `lakebase.sql` to create `public`, `risk`, `sim`, and `serving` objects.
 
 # COMMAND ----------
 
 with pg_connect() as conn:
     conn.execute(open("lakebase.sql").read())
 sql("SELECT table_schema, table_name FROM information_schema.tables "
-    "WHERE table_schema IN ('public','risk','sim') ORDER BY 1, 2")
+    "WHERE table_schema IN ('public','risk','sim','serving') ORDER BY 1, 2")
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Step 2 · Seed historical checkouts
-# MAGIC Bulk-load 30 days of users, zones, devices, checkouts, and promo redemptions via `COPY`.
+# MAGIC ## Step 2 · Seed Lakebase from UC Volume CSV
+# MAGIC Read the Kaggle dataset via Spark (`read_kaggle_spark`) and bulk-load into Postgres with `COPY`.
 
 # COMMAND ----------
 
-simulator.seed_database(pg_connect, n_users=N_USERS, n_zones=N_ZONES, days=HISTORY_DAYS,
-                        target_checkouts=HISTORY_CHECKOUTS, seed=SEED)
-sql("SELECT status, count(*) AS checkouts, round(sum(cart_value)) AS rupees FROM checkouts GROUP BY 1")
+simulator.seed_from_kaggle(spark, pg_connect, path=KAGGLE_CSV_PATH, n_zones=N_ZONES, max_rows=KAGGLE_MAX_ROWS)
+sql("SELECT status, count(*) AS txns, round(sum(amount)) AS total_amount FROM transactions GROUP BY 1")
 
 # COMMAND ----------
 
-sql("SELECT user_id, full_name, email, city FROM users WHERE user_id IN (%s, %s)",
-    (DEMO_FARMER_USER, DEMO_USER_2))
+sql("SELECT user_id, customer_age, customer_location, account_age_days, status "
+    "FROM users WHERE user_id IN (%s, %s)", (DEMO_USER_1, DEMO_USER_2))
 
 # COMMAND ----------
 
@@ -57,55 +56,41 @@ sql("SELECT user_id, full_name, email, city FROM users WHERE user_id IN (%s, %s)
 
 # COMMAND ----------
 
-# Normal checkout from a known user and zone
-sql("SELECT * FROM risk.authorize_checkout(%s::text, %s::text, 650, 'FIRST100', 'DEV-0001')",
-    (DEMO_FARMER_USER, DEMO_SURGE_ZONE))
+sql("SELECT * FROM risk.authorize_checkout(%s::text, %s::text, 650, 'FIRST100', 'D0000001', false)",
+    (DEMO_USER_1, DEMO_SURGE_ZONE))
 
-# High-value promo attempt from an unseen device
-sql("SELECT * FROM risk.authorize_checkout(%s::text, %s::text, 2500, 'REF500', 'NEW-DEV-999')",
-    (DEMO_FARMER_USER, DEMO_SURGE_ZONE))
+# COMMAND ----------
+
+sql("SELECT * FROM risk.authorize_checkout(%s::text, %s::text, 2500, 'REF500', 'D9999999', true)",
+    (DEMO_USER_1, DEMO_SURGE_ZONE))
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Step 4 · Live traffic and abuse scenes
-# MAGIC Inject referral-farming, basket-gaming, and surge incidents, or run background traffic.
+# MAGIC ## Step 4 · Stream checkouts and abuse scenes
+# MAGIC Replay Volume rows through the guard, inject an abuse checkout + complaint, or run background traffic.
 
 # COMMAND ----------
 
-s = simulator.Streamer(pg_connect, tps=LIVE_CHECKOUTS_PER_SEC, incidents_per_min=LIVE_ABUSE_PER_MIN)
-s.load_world()
-FARMER_RING = [str(u) for u in s.w.farmer_users[:5]]
+s = simulator.Streamer(pg_connect, spark=spark, tps=LIVE_CHECKOUTS_PER_SEC, seed=SEED)
+s.load_world(path=KAGGLE_CSV_PATH, max_rows=KAGGLE_MAX_ROWS or 50_000)
 
 # COMMAND ----------
 
-# Inject multi-account referral farming and complaint
-ids = s.inject("referral_farming", user_id=DEMO_FARMER_USER, with_complaint=True)
-sql("""SELECT c.checkout_id, c.zone_id, c.cart_value, c.status, d.decision, d.reasons, d.latency_ms
-       FROM checkouts c JOIN risk.promo_decisions d ON d.checkout_id = c.checkout_id
-       WHERE c.checkout_id = ANY(%s) ORDER BY c.created_at""", (ids,))
+ids = s.inject(user_id=DEMO_USER_1, zone_id=DEMO_SURGE_ZONE, amount=2200.0, with_complaint=True)
+sql("""SELECT t.txn_id, t.zone_id, t.amount, t.status, d.decision, d.reasons, d.latency_ms
+       FROM transactions t JOIN risk.promo_decisions d ON d.txn_id = t.txn_id
+       WHERE t.txn_id = ANY(%s) ORDER BY t.txn_ts""", (ids,))
 
 # COMMAND ----------
 
-# Inject basket-gaming complaint for later AI labeling
-s.inject("basket_gaming", user_id=DEMO_USER_2, zone_id=DEMO_SURGE_ZONE, cart_value=520,
-         with_complaint=True, message="added 2 cheap items to hit free delivery and promo got dropped")
-
-# COMMAND ----------
-
-# Inject surge checkout against a high-pressure zone
-s.checkout(DEMO_USER_2, DEMO_SURGE_ZONE, 900, promo_code="SAVE200")
-
-# COMMAND ----------
-
-# Stream live checkouts until interrupted
 s.run(minutes=30)
 
 # COMMAND ----------
 
 # MAGIC %md
 # MAGIC ## Step 5 · Grant Lakebase access to the Ops app
-# MAGIC Create the app's service principal role and grant table/schema privileges including `serving`.
+# MAGIC Create the Databricks App service principal role and grant schema/table privileges.
 
 # COMMAND ----------
 
