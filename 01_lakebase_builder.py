@@ -1,7 +1,7 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # 01 · Lakebase: Promo-Shield live checkout database
-# MAGIC Apply `lakebase.sql`, seed from the UC Volume CSV via Spark, test the guard, stream checkouts, and grant app roles.
+# MAGIC Create the CSV Volume schema/check, apply `lakebase.sql`, seed from the UC Volume CSV via Spark, test the guard, stream checkouts, and grant app roles.
 
 # COMMAND ----------
 
@@ -10,14 +10,48 @@
 
 # COMMAND ----------
 
+import os
+import pandas as pd
 from config import *
-import simulator, pandas as pd
+import simulator
 
 def sql(query, params=None):
     with pg_connect() as conn:
         return pd.read_sql(query, conn, params=params)
 
 print("Lakebase host:", PGHOST)
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Step 0 · Ensure CSV schema & volume, and verify file
+# MAGIC Create the schema and Volume for the Kaggle CSV, then warn if the file is missing.
+
+# COMMAND ----------
+
+csv_dir = os.path.dirname(KAGGLE_CSV_PATH.rstrip("/"))
+parts = [p for p in csv_dir.split("/") if p]
+# Expected pattern: /Volumes/<catalog>/<schema>/<volume>
+if len(parts) >= 4 and parts[0] == "Volumes":
+    vol_catalog, vol_schema, vol_name = parts[1], parts[2], parts[3]
+    spark.sql(f"CREATE SCHEMA IF NOT EXISTS {vol_catalog}.{vol_schema}")
+    spark.sql(f"CREATE VOLUME IF NOT EXISTS {vol_catalog}.{vol_schema}.{vol_name}")
+
+csv_exists = False
+try:
+    entries = dbutils.fs.ls(csv_dir)
+    target_name = os.path.basename(KAGGLE_CSV_PATH)
+    csv_exists = any(e.name == target_name for e in entries)
+except Exception as e:
+    print(f"WARNING: Could not inspect volume directory {csv_dir}: {e}")
+
+if not csv_exists:
+    print(
+        f"WARNING: CSV file not found at {KAGGLE_CSV_PATH}. "
+        "Upload fraudulent_ecommerce_transactions.csv to the Volume before running Step 2."
+    )
+else:
+    print("CSV verified:", KAGGLE_CSV_PATH)
 
 # COMMAND ----------
 
@@ -40,6 +74,7 @@ sql("SELECT table_schema, table_name FROM information_schema.tables "
 
 # COMMAND ----------
 
+assert csv_exists, f"Missing CSV at {KAGGLE_CSV_PATH}; upload it first."
 simulator.seed_from_kaggle(spark, pg_connect, path=KAGGLE_CSV_PATH, n_zones=N_ZONES, max_rows=KAGGLE_MAX_ROWS)
 sql("SELECT status, count(*) AS txns, round(sum(amount)) AS total_amount FROM transactions GROUP BY 1")
 
