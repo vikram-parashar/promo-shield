@@ -75,3 +75,16 @@ def checkout_labels():
 
 
 @dp.materialized_view(name=f"{GOLD}.daily_summary")
+def daily_summary():
+    return spark.sql(f"""
+      SELECT to_date(from_utc_timestamp(c.created_at, 'Asia/Kolkata')) AS day, c.zone_id,
+        count(*) AS checkouts,
+        sum(c.cart_value) AS cart_value_inr,
+        sum(c.promo_discount + c.fee_waived) AS subsidy_requested_inr,
+        sum(c.promo_discount + c.fee_waived - d.approved_discount - d.approved_fee_waived) AS subsidy_withheld_inr,
+        count_if(d.decision = 'STEP_UP') AS step_ups,
+        count_if(d.decision = 'DECLINE') AS declines,
+        percentile(d.latency_ms, 0.95) AS guard_p95_ms
+      FROM {SILVER}.checkouts c
+      LEFT JOIN {SILVER}.checkout_decisions d ON d.checkout_id = c.checkout_id
+      GROUP BY 1, 2""")

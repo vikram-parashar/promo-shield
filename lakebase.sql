@@ -200,3 +200,19 @@ BEGIN
   v_ms := round((extract(epoch FROM clock_timestamp() - t0) * 1000)::NUMERIC, 3);
   INSERT INTO risk.checkout_decisions VALUES (co.checkout_id, co.created_at, v_d, v_r, v_disc, v_fee, v_ms, now());
   RETURN QUERY SELECT co.checkout_id, v_d, v_r, v_disc, v_fee, v_ms, FALSE;
+END $$;
+
+-- ============ replay: what would today's rules do on past checkouts? (use on a branch) ============
+CREATE OR REPLACE FUNCTION risk.replay_rules(p_hours INT DEFAULT 24, p_limit INT DEFAULT 5000)
+RETURNS TABLE (decision TEXT, checkouts BIGINT, abuse BIGINT, honest_customers BIGINT)
+LANGUAGE sql STABLE AS $$
+  WITH recent AS (
+    SELECT c.checkout_id, c.user_id FROM checkouts c
+    WHERE c.created_at > (SELECT max(created_at) FROM checkouts) - make_interval(hours => p_hours)
+    ORDER BY c.created_at DESC LIMIT p_limit),
+  e AS (SELECT r.*, x.decision FROM recent r CROSS JOIN LATERAL risk.evaluate_checkout(r.checkout_id) x)
+  SELECT e.decision, count(*), count(t.checkout_id),
+         count(DISTINCT e.user_id) FILTER (WHERE t.checkout_id IS NULL)
+  FROM e LEFT JOIN sim.ground_truth t USING (checkout_id)
+  GROUP BY 1 ORDER BY 1
+$$;
