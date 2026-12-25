@@ -12,3 +12,30 @@ resources:
       libraries:
         - file:
             path: ./03_pipeline.py
+  jobs:
+    refresh:
+      name: promo-shield-refresh
+      schedule:
+        quartz_cron_expression: "0 0 * * * ?"
+        timezone_id: Asia/Kolkata
+        pause_status: PAUSED
+      tasks:
+        - task_key: cdc
+          notebook_task:
+            notebook_path: ./02_cdc_to_bronze.py
+        - task_key: pipeline
+          depends_on: [{ task_key: cdc }]
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.promo_shield.id}
+        - task_key: model_and_serving
+          depends_on: [{ task_key: pipeline }]
+          notebook_task:
+            notebook_path: ./04_model_ai_and_serving.py
+  apps:
+    ops:
+      name: promo-shield-ops
+      source_code_path: .
+
+targets:
+  dev:
+    default: true
