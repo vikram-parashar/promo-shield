@@ -27,3 +27,11 @@ def branch(query):
 
 # COMMAND ----------
 
+before = branch("SELECT * FROM risk.replay_rules(24)")
+display(before)
+
+# COMMAND ----------
+
+# stricter draft rule, on the branch only
+branch("UPDATE risk.rules SET value = 2 WHERE rule_key = 'attempts_5m_step_up'")
+display(branch("SELECT * FROM risk.replay_rules(24)"))      # compare honest_customers with the run above
