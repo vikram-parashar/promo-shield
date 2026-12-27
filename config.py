@@ -8,8 +8,8 @@ SILVER = f"{CATALOG}.promo_shield_silver"
 GOLD = f"{CATALOG}.promo_shield_gold"
 
 # Lakebase (managed Postgres)
-PGHOST = os.environ.get("PGHOST_LAKEBASE", "")                 # <-- PASTE
-ENDPOINT_NAME = os.environ.get("LAKEBASE_ENDPOINT", "")    # <-- PASTE
+PGHOST = os.environ.get("PGHOST_LAKEBASE", "ep-lingering-term-d8ohiwv0.database.us-east-2.cloud.databricks.com")                 # <-- PASTE
+ENDPOINT_NAME = os.environ.get("LAKEBASE_ENDPOINT", "projects/promoshield/branches/production/endpoints/primary")    # <-- PASTE
 PGDATABASE = "databricks_postgres"
 LAKEBASE_CATALOG = "promo_shield_db"      # Lakebase registered in Unity Catalog (read only)
 
@@ -31,7 +31,7 @@ CDC_OVERLAP_MINUTES = 10                  # re-read window that catches late com
 # Model
 MODEL_NAME = f"{GOLD}.promo_abuse_model"
 MODEL_ALIAS = "champion"
-EXPERIMENT_NAME = "promo-shield-experiment"
+EXPERIMENT_NAME = "promo-shield-exp"
 LABEL_MATURITY_DAYS = 10                  # newer checkouts have no settled label yet
 USE_LLM_REASONS = False                   # True: rewrite template reasons with ai_query
 LLM_ENDPOINT = "databricks-meta-llama-3-3-70b-instruct"

@@ -1,6 +1,6 @@
 command: ["streamlit", "run", "app.py"]
 env:
   - name: PGHOST_LAKEBASE
-    value: ""
+    value: "ep-lingering-term-d8ohiwv0.database.us-east-2.cloud.databricks.com"
   - name: LAKEBASE_ENDPOINT
-    value: ""
+    value: "projects/promoshield/branches/production/endpoints/primary"
